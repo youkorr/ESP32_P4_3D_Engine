@@ -1,0 +1,47 @@
+name: Solar Wake - ESP32-P4
+on:
+  push:
+    branches: [feat/engine-lab-adaptive]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  solarwake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: espressif/idf:v5.5.6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get the public PAPP SDK from Launcher v0.47.0
+        uses: actions/checkout@v4
+        with:
+          repository: giltal/ESP32_P4_Launcher
+          ref: 41c05b61c2189ee5ba5e1f8f87895a583463d295
+          path: launcher047
+          persist-credentials: false
+          sparse-checkout: |
+            components/papp_abi
+            papp-sdk
+      - name: Compare all replay frames and exercise the app loop on the host
+        shell: bash
+        run: make -f game/solarwake/Makefile PAPP_LAUNCHER=launcher047 check
+      - name: Compile the P4 application and prepare the SD card directory
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          export PAPP_LAUNCHER="$GITHUB_WORKSPACE/launcher047"
+          python game/solarwake/build.py
+          mkdir -p build/dist/apps/solarwake
+          cp build/solarwake/{solarwake.papp,icon.png} build/dist/apps/solarwake/
+          cp LICENSE game/solarwake/README.md build/dist/
+          echo "$GITHUB_SHA" > build/dist/REVISION.txt
+          cd build/dist
+          sha256sum apps/solarwake/* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solarwake-p4
+          path: build/dist/
+          if-no-files-found: error
