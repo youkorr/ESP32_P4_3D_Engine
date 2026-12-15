@@ -217,12 +217,16 @@ static int worker_main(void *arg)
 static void *tile_buf(size_t n, int *in_psram)
 {
 #ifndef E3D_HOST
-    if (e3d_port_dma_free() < DMA_RESERVE + n + 1024) {
-        ++*in_psram;
-        return e3d_port_ext_alloc(n);
+    if (e3d_port_dma_free() >= DMA_RESERVE + n + 1024) {
+        void *p = alloc_sram(n);
+        if (p) return p;
     }
-#endif
+    if (in_psram) ++*in_psram;
+    return e3d_port_ext_alloc(n);
+#else
+    (void)in_psram;
     return alloc_fast(n);
+#endif
 }
 
 static bool tile_alloc(tile_t *t, int w)
@@ -289,6 +293,7 @@ e3d_t *e3d_create(int width, int height, int threads)
         if (e->worker)
             e->threads = 2;
     }
+    if (!e->worker) tile_free(&e->tile[1]);
 #else
     (void)threads;
 #endif
@@ -433,7 +438,7 @@ static inline prim_t *push(geo_t *g, int layer)
 static bool bin_grow(bin_t *bin)
 {
     int cap = bin->cap ? bin->cap * 2 : 64;
-    uint16_t *q = alloc_fast(sizeof(*q) * (size_t)cap);
+    uint16_t *q = tile_buf(sizeof(*q) * (size_t)cap, NULL); /* respect the same DMA reserve */
     if (!q)
         return false;
     if (bin->i) {
@@ -2024,6 +2029,8 @@ void e3d_end(e3d_t *e)
     e->st_frame.t_copy_us = (int)(e->tile[0].t_copy + e->tile[1].t_copy);
     e->st_frame.t_geom_us = (int)(t1 - e->t0);
     e->st_frame.t_raster_us = (int)(t2 - t1);
+    e->st_frame.threads = e->threads;
+    e->st_frame.kernel = s_simd ? s_simd->name : "C";
     e->st = e->st_frame;
 }
 
