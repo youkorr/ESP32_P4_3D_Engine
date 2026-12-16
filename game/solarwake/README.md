@@ -1,56 +1,53 @@
-# Solar Wake 0.2.0
+# Solar Wake 0.3.0
 
-Un jeu 3D expérimental pour le Launcher ESP32-P4 v0.47.0, basé sur e3d de Gil Tal (licence MIT fournie). Un seul fichier PAPP utilise le SDK public. Le Launcher gère l'orientation et l'adaptation à l'écran.
+Jeu de course 3D expérimental pour ESP32-P4. Cette application utilise le SDK public du Launcher v0.47.0 et le moteur e3d de Gil Tal (licence MIT fournie). Elle fonctionne sans composant réseau et sans modification du firmware.
 
-## Installation et jeu
+## Un seul essai par carte
 
-Copier le dossier `apps/solarwake` de l'archive dans le dossier `apps` de la carte SD. Pour remplacer la version 0.1, seul `apps/solarwake/solarwake.papp` change. Ouvrir Solar Wake et vérifier la mention V0.2 en haut à gauche. Aucun changement de firmware ni composant réseau requis.
+1. Décompresser l'archive et copier le dossier `apps/solarwake` dans le dossier `apps` de la carte SD. Si Solar Wake 0.2 est déjà installé, remplacer uniquement `apps/solarwake/solarwake.papp`.
+2. Vérifier la mention **V0.3** en haut à gauche, puis toucher **TEST** ou appuyer sur **X**. Conserver les périphériques et réglages habituels de la carte.
+3. Laisser défiler les douze passages sans ouvrir le menu du Launcher. En C et F, le message **RENDERING OFFSCREEN** reste affiché pendant chaque série. C'est normal, les images de ces séries restent en mémoire.
+4. Photographier le tableau final complet. Relever le modèle de carte et la version du firmware. Aucun journal série nécessaire pour comparer les six modes.
+5. Le bouton **A PLAY** indique la lettre du mode retenu pour la partie suivante. Ce choix reste en mémoire jusqu'au prochain test ou à la fermeture de l'application.
 
-- **PLAY ou A** démarre une course de 24 portes. Passer dans les anneaux dorés pour cumuler les points. Une collision avec une barrière rouge coûte une des trois vies.
-- Maintenir le doigt dans le tiers gauche ou droit pour changer de voie, puis relâcher pour revenir au centre. La croix et le stick gauche fonctionnent aussi.
-- Toucher le bandeau du haut ou appuyer sur Y pour masquer ou afficher les mesures. BACK ou B revient au menu. EXIT ou B depuis le menu ferme le jeu.
+## Lire les résultats
 
-Avant chaque partie ou test, **DISPLAY TEST** mesure le débit de présentation sans scène 3D pendant 48 images, après 8 images de préparation. **DISPLAY ONLY** indique ce débit en images par seconde. Il inclut les appels au Launcher, la rotation et la mise à l'échelle éventuelles. Il ne mesure pas directement la fréquence physique de la dalle. **SDK** correspond à la fréquence déclarée par le Launcher.
-
-En partie, le jeu réserve 90 % de l'intervalle mesuré au rendu 3D. Si le débit sort de la plage de 30 à 60,5 images par seconde, il reprend la fréquence annoncée par le SDK, avec une cible plafonnée à 60. Il adapte la scène entre 640 × 360, 544 × 306 et 448 × 252. Le texte reste à 640 × 360. Le moteur demande un second fil de rendu à partir de 64 Kio de mémoire DMA libre et peut fonctionner sur un seul fil.
-
-## Tester le moteur et l'affichage
-
-Choisir **TEST ou X**. Laisser défiler A, B, C, D, D, C, B, A sans ouvrir le menu du Launcher. La résolution reste fixée à 640 × 360. Chaque passage rejoue trois niveaux de densité du décor avec, pour chacun, 6 images de préparation puis 60 images mesurées. Chaque mode totalise 360 images. La répartition des images de préparation et le chronométrage ont changé depuis la 0.1. Comparer les lignes du même essai.
-
-| Mode | Rendu | Présentation |
+| Ligne | Calcul de l'image | Présentation |
 |---|---|---|
-| A BASE | Couleurs interpolées comme dans e3d standard | Deux tampons |
-| B FAST | Couleur uniforme pour les triangles éligibles | Deux tampons |
-| C RAW | Identique à B | Aucune présentation pendant les mesures |
-| D SYNC | Identique à B | Un seul tampon, présentation synchrone |
+| A BASE | Rendu de référence, couleurs interpolées | Deux tampons |
+| B FAST | Optimisation des couleurs uniformes de la version 0.2 | Deux tampons |
+| C RAW2 | Identique à B | Hors écran |
+| D GEO | B avec anneaux indexés et traitement accéléré des triangles sans éclairage | Deux tampons |
+| E V0.3 | D avec rendu des bandes optimisé | Deux tampons |
+| F RAW3 | Identique à E | Hors écran |
 
-**A et B** isolent la seule optimisation de couleur, hors tramage, sols spéciaux et fil de fer. L'éclairage de la verrière et le test de profondeur restent identiques. Les ajustements mémoire du moteur sont communs aux quatre modes.
+**Comparer B et E** pour connaître le gain en jeu de cette version. **Comparer C et F** pour connaître le gain sans présentation. Les FPS hors écran incluent la boucle, les entrées et le texte. Les temps GEO et RAST isolent le rendu 3D. D permet de séparer l'effet de la géométrie de celui du traitement des bandes. Dans cette version, D remplace l'essai à un tampon de la 0.2.
 
-**B et C** montrent le coût global de la présentation. En C, l'écran reste sur le message « RENDERING OFFSCREEN » le temps de calculer chaque série de 60 images. Le jeu continue de lire les commandes, de dessiner la scène et le texte dans le tampon libre. Le chiffre de C est un débit de calcul, sans envoi de ces images à l'écran.
+- **DISPLAY** mesure le débit de présentation sans scène 3D sur 48 images après 8 images de préparation. **SDK** est la fréquence annoncée par le Launcher. Le test ne mesure pas directement la fréquence physique de la dalle.
+- **FPS** correspond au débit de la boucle pendant les séquences chronométrées. **GEO** et **RAST** indiquent les moyennes en microsecondes. **P95** est le 95e centile du temps GEO + RAST.
+- **SHOW** indique le temps moyen dans l'appel de présentation, y compris l'attente éventuelle de l'image précédente. Les tirets indiquent l'absence de présentation.
+- **SLOW** compte les itérations dont le temps entre le début de la boucle et le retour de la présentation (ou la fin du dessin hors écran) dépasse 1,5 fois la période estimée par DISPLAY. Cet indicateur ne compte pas les rafraîchissements physiques manqués.
+- **DMA** est le minimum observé de mémoire DMA interne disponible en Kio. **TILE EXT** indique combien de tampons de travail résident en PSRAM.
+- **BG / TRI / COPY** détaillent les moyennes des temps cumulés des fils de rendu pour le fond et les effacements, les primitives et la copie finale. Ces temps en µs se chevauchent sur deux cœurs et leur somme peut dépasser RAST.
+- **33/33 MATCH** compare les empreintes des trois scènes de préparation, avant le texte, au premier passage. Si une empreinte diffère, le jeu conserve A par prudence. Photographier aussi les éventuels écarts.
 
-**B et D** testent le bénéfice du double tampon. Avec deux tampons, le Launcher 0.47.0 peut préparer l'affichage d'une image pendant le rendu de la suivante si sa tâche de présentation a démarré. Avec un seul tampon, le jeu attend le retour de la présentation. Les changements de surface sont exclus des mesures.
+Les modes actifs à l'écran parcourent exactement les mêmes 180 poses, à 640 × 360. L'ordre est A, B, C, D, E, F puis F, E, D, C, B, A. Chaque passage comporte trois séries de 60 images mesurées après six images de préparation chacune. Cela représente 360 images par mode, dont aucune image de préparation. Les deux versions hors écran ne peuvent pas être sélectionnées pour jouer. La sélection démarre sur B et retient un autre mode affiché si le temps total diminue de plus de 1 %, ou si le nombre d'itérations lentes baisse sans augmenter le temps total. Ce choix ne vaut que pour ce parcours.
 
-Photographier le tableau final sur chaque carte et noter la version du Launcher et les périphériques branchés. **21/21 MATCH** vérifie les empreintes de trois scènes avant le texte sur les sept passages suivant A. Si le score est inférieur à 21, conserver la photo et recommencer avant de conclure.
+## Jeu
 
-| Indication | Lecture |
-|---|---|
-| FPS | Débit de la boucle, avec présentation sauf en C |
-| GEO et RASTER | Temps moyens de géométrie et de rastérisation en µs |
-| P95 | 95e centile du temps de rendu GEO + RASTER en µs |
-| SHOW | Temps moyen dans l'appel de présentation en µs, attente comprise. En mode asynchrone, il peut inclure l'attente de l'image précédente. En C, le tiret indique l'absence d'appel |
-| DMA | Minimum observé de mémoire DMA interne libre, en Kio |
-| P4 REV, T, TILE EXT | Révision du processeur, fils de rendu utilisés et nombre de tampons de travail en PSRAM |
+Traverser les 24 portes. Les anneaux dorés augmentent le score. Les obstacles rouges coûtent une vie. Maintenir le doigt dans le tiers gauche ou droit pour changer de voie, puis relâcher pour revenir au centre. La croix et le stick gauche fonctionnent aussi. Toucher le bandeau du haut ou appuyer sur Y pour masquer les mesures. BACK ou B revient au menu. EXIT ou B depuis le menu ferme le jeu.
 
-Un gain dans RASTER ou P95 peut être masqué dans les FPS par la synchronisation avec l'écran. Ne pas conclure à un gain sur la carte en se basant sur le test PC.
+En partie, le jeu adapte la scène entre 640 × 360, 544 × 306 et 448 × 252. Le texte reste à 640 × 360. Le budget de rendu vise 90 % de l'intervalle de présentation estimé, avec une cible plafonnée à 60 images par seconde. En dehors de la plage de 30 à 60,5 images par seconde, le jeu utilise la fréquence annoncée par le SDK. Le test reste à résolution fixe.
 
-## Compilation
+## Implémentation et vérification
 
-Depuis la racine du dépôt avec le SDK du Launcher v0.47.0 à la révision `41c05b61c2189ee5ba5e1f8f87895a583463d295`, définir `PAPP_LAUNCHER` sur le chemin absolu de son dépôt puis exécuter les commandes suivantes dans l'environnement ESP-IDF 5.5.6.
+Les anneaux conservent 160 triangles avec 123 sommets au lieu de 320. Les deux options de rendu sont désactivées par défaut dans e3d. La première accélère les faces projetées à couleur uniforme sans éclairage, sur les deux faces, et écarte les triangles strictement entre deux centres de colonnes. La seconde simplifie les lignes à profondeur constante, évite l'effacement du masque en l'absence d'ombre et copie directement les bandes de fond vides lorsque la résolution et le pas le permettent. Cette copie utilise le code SIMD existant si les adresses et la longueur sont compatibles.
+
+Avec ESP-IDF 5.5.6 et `PAPP_LAUNCHER` défini sur le chemin absolu du dépôt Launcher à la révision `41c05b61c2189ee5ba5e1f8f87895a583463d295`, exécuter depuis la racine du moteur les commandes suivantes.
 
 ```sh
 make -f game/solarwake/Makefile check
 python game/solarwake/build.py
 ```
 
-Le test PC compare 540 paires d'images RGB565 et simule la boucle complète, les deux configurations de tampons, une annulation, un échec d'allocation et une erreur de présentation. Les valeurs du simulateur ne représentent aucune carte. La sortie P4 se trouve dans `build/solarwake/`. L'argument `bench` exécute la séquence, écrit le résultat dans le journal puis quitte. Le journal fournit aussi le temps d'acquisition du tampon et les temps CPU cumulés de dessin des triangles et de copie. Ajouter `single` pour forcer un seul fil de rendu.
+Le test PC compare 1 620 paires RGB565 sur des lignes mémoire rembourrées et 181 paires sur des lignes contiguës, dont un ciel sans objets. Il simule aussi la boucle complète et les sorties en cas d'erreur. Ses valeurs de temps ne représentent aucune carte. La sortie se trouve dans `build/solarwake/`. L'argument `bench` exécute la séquence, écrit les résultats et quitte. Ajouter `single` pour imposer un seul fil de rendu.

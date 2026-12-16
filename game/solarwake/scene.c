@@ -160,6 +160,27 @@ static e3d_mesh *ring(void)
     return finish(&b);
 }
 
+/* Same 160 triangles, but only three radii per angle to project. Keep the
+ * last angle separate: sinf(TAU) need not be bit-identical to sinf(0). */
+static e3d_mesh *indexed_ring(const e3d_mesh *src)
+{
+    if (!src) return NULL;
+    e3d_mesh *m=e3d_mesh_create(41*3,src->ntris);
+    if (!m) return NULL;
+    const int offset[8]={1,2,5,4,0,1,4,3};
+    for (int i=0;i<src->ntris;i++) {
+        e3d_tri *t=&m->tris[i];
+        *t=src->tris[i];
+        for (int j=0;j<3;j++) {
+            int v=t->v[j], id=3*(v/8)+offset[v%8];
+            for (int k=0;k<3;k++) m->pos[id][k]=src->pos[v][k];
+            t->v[j]=id;
+        }
+    }
+    e3d_mesh_finish(m,45);
+    return m;
+}
+
 static e3d_mesh *pylon(bool wall)
 {
     Builder b = {e3d_mesh_create(4*7,2*7),0};
@@ -201,7 +222,8 @@ bool scene_init(Scene *s, e3d_t *e)
     *s = (Scene){ .track=road(), .hoop=ring(), .barrier=pylon(true), .tower=pylon(false),
         .hull=wings(), .glass=e3d_mesh_sphere(1,16,10,57,152,239),
         .jet=e3d_mesh_sphere(1,10,6,56,235,255), .sky=e3d_port_ext_alloc(W*H*sizeof(uint16_t)) };
-    if (!s->track || !s->hoop || !s->barrier || !s->tower || !s->hull ||
+    s->indexed=indexed_ring(s->hoop);
+    if (!s->track || !s->hoop || !s->indexed || !s->barrier || !s->tower || !s->hull ||
         !s->glass || !s->glass->nnorm || !s->jet || !s->sky) return false;
     sunset(s->sky);
     e3d_set_background(e,s->sky);
@@ -217,6 +239,7 @@ void scene_free(Scene *s)
 {
     e3d_mesh_free(s->track);
     e3d_mesh_free(s->hoop);
+    e3d_mesh_free(s->indexed);
     e3d_mesh_free(s->tower);
     e3d_mesh_free(s->barrier);
     e3d_mesh_free(s->hull);
@@ -257,7 +280,7 @@ void scene_draw(const Scene *s, e3d_t *e, const Run *r, bool boost)
     for (int g=r->passed; g<GATES && g<r->passed+5; g++) {
         float x=PILOT_X+(g+1)*SPACING-r->distance;
         e3d_move(&m,x,1.68f,LANE*gate_lane(g));
-        submit(e,s->hoop,m,boost,false);
+        submit(e,e3d_params_get(e)->fast_unlit ? s->indexed : s->hoop,m,boost,false);
         e3d_move(&m,x,0,LANE*blocked_lane(g));
         submit(e,s->barrier,m,boost,false);
     }

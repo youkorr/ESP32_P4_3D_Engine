@@ -10,14 +10,16 @@ PAPP_MANIFEST(.id="youkorr.solarwake", .name="Solar Wake", .version=PAPP_APP_VER
 
 enum { TITLE, PLAY, END, PROBE, BENCH, REPORT };
 enum { WHITE=0xfffe, GOLD=0xfe66, ICE=0x5fdf, INK=0x10a7, PINK=0xfaad };
-enum { BASE, FAST, RAW, SYNC, MODES };
+enum { BASE, FAST, RAW, GEO, FULL, RAW3, MODES };
 enum { STAGES=3, STEP=60, PREP=6, N=STEP*STAGES, PASS=(STEP+PREP)*STAGES,
        BLOCKS=2*MODES, CHECKS=(BLOCKS-1)*STAGES, SETTLE=8, BURST=48 };
-static const int order[BLOCKS]={BASE,FAST,RAW,SYNC,SYNC,RAW,FAST,BASE};
-static const char *const names[MODES]={"A BASE","B FAST","C RAW","D SYNC"};
+static const int order[BLOCKS]={BASE,FAST,RAW,GEO,FULL,RAW3,RAW3,FULL,GEO,RAW,FAST,BASE};
+static const char *const names[MODES]={"A BASE","B FAST","C RAW2","D GEO","E V0.3","F RAW3"};
+
+static bool offscreen(int mode) { return mode==RAW || mode==RAW3; }
 
 typedef struct {
-    int count, geo, raster, lock, present, cpu_tri, copy;
+    int count, geo, raster, lock, present, cpu_tri, copy, bg, slow;
     int64_t wall;
     int time[2*N];
     size_t min_dma;
@@ -70,6 +72,7 @@ static void record(Sample *a, const e3d_stats *st, int lock, int present, size_t
     a->geo+=st->t_geom_us;
     a->raster+=st->t_raster_us;
     a->cpu_tri+=st->t_tris_us;
+    a->bg+=st->t_bg_us;
     a->copy+=st->t_copy_us;
     a->time[a->count++]=st->t_geom_us+st->t_raster_us;
     a->lock+=lock;
@@ -82,18 +85,35 @@ static int compare_time(const void *p, const void *q)
     return (a>b)-(a<b);
 }
 
-static void results(Bench *b)
+/* Only displayed modes can win. Prefer 0.2 on close results. */
+static int select_play(const Bench *b)
+{
+    if (b->mismatches) return BASE;
+    int best=FAST;
+    for (int k=0;k<MODES;k++) {
+        if (offscreen(k)) continue;
+        const Sample *s=&b->sample[k], *ref=&b->sample[best];
+        if (s->wall*100 < ref->wall*99 ||
+            (s->wall<=ref->wall && s->slow<ref->slow)) best=k;
+    }
+    return best;
+}
+
+static int results(Bench *b)
 {
     for (int k=0; k<MODES; k++) {
         Sample *a=&b->sample[k];
         int n=a->count, fps=rate10(n,a->wall);
         qsort(a->time,n,sizeof(int),compare_time);
         papp_log("SW %c n=%d fps=%d.%d geom=%d raster=%d render_p95=%d lock=%d present=%d "
-                 "cpu_tris=%d cpu_copy=%d us min_dma=%u B\n",'A'+k,n,fps/10,fps%10,
+                 "cpu_tris=%d cpu_copy=%d cpu_bg=%d us min_dma=%u B slow=%d\n",'A'+k,n,fps/10,fps%10,
                  a->geo/n,a->raster/n,a->time[n*95/100-1],a->lock/n,a->present/n,a->cpu_tri/n,
-                 a->copy/n,(unsigned)a->min_dma);
+                 a->copy/n,a->bg/n,(unsigned)a->min_dma,a->slow);
     }
     papp_log("SW sampled frame hash mismatches=%u/%d\n",b->mismatches,CHECKS);
+    int play=select_play(b);
+    papp_log("SW selected %s\n",names[play]);
+    return play;
 }
 
 static unsigned image_hash(Canvas c)
@@ -109,30 +129,40 @@ static const char *kernel(const e3d_stats *st)
     return !strncmp(st->kernel,"PIE",3) ? "PIE" : !strncmp(st->kernel,"xespv",5) ? "XESPV" : "C";
 }
 
-static void report(Canvas c, const Bench *b, const e3d_stats *st, int rev, int sdk, int probe)
+static void report(Canvas c, const Bench *b, const e3d_stats *st, int rev, int sdk, int probe, int play)
 {
     char line[80];
-    box(c,18,24,604,266,INK);
-    box(c,18,24,604,3,ICE);
-    label(c,-1,36,"SOLAR WAKE 0.2 / 640X360",WHITE,3);
-    snprintf(line,sizeof line,"P4 REV %d   %s   %dT   TILE EXT %d",rev,kernel(st),st->threads,st->tile_bufs_psram);
-    label(c,-1,67,line,ICE,2);
-    snprintf(line,sizeof line,"DISPLAY ONLY  %d.%d FPS    SDK  %d HZ",probe/10,probe%10,sdk);
-    label(c,-1,90,line,GOLD,2);
-    label(c,38,119,"MODE     FPS    GEO  RASTER    P95   SHOW   DMA",WHITE,2);
+    box(c,10,5,620,291,INK);
+    box(c,10,5,620,3,ICE);
+    label(c,-1,15,"SOLAR WAKE 0.3 / 640X360",WHITE,3);
+    snprintf(line,sizeof line,"P4 %d %s %dT   DISPLAY %d.%d FPS   SDK %d HZ",
+             rev,kernel(st),st->threads,probe/10,probe%10,sdk);
+    label(c,-1,44,line,GOLD,2);
+    label(c,27,69,"MODE     FPS   GEO   RAST    P95   SHOW SLOW  DMA",WHITE,2);
     for (int k=0; k<MODES; k++) {
         const Sample *a=&b->sample[k];
         int n=a->count, fps=rate10(n,a->wall);
         char show[16]="--";
-        if (k!=RAW) snprintf(show,sizeof show,"%d",a->present/n);
-        snprintf(line,sizeof line,"%-6s %3d.%d %6d %7d %6d %6s %4uK",names[k],fps/10,
-            fps%10,a->geo/n,a->raster/n,a->time[95*n/100-1],show,(unsigned)(a->min_dma/1024));
-        if (k%2) box(c,28,139+24*k,584,23,0x196b);
-        label(c,38,143+24*k,line,k==FAST ? ICE : k==RAW ? GOLD : WHITE,2);
+        if (!offscreen(k)) snprintf(show,sizeof show,"%d",a->present/n);
+        snprintf(line,sizeof line,"%-6s %3d.%d %5d %6d %6d %6s %4d %3uK",names[k],fps/10,
+            fps%10,a->geo/n,a->raster/n,a->time[95*n/100-1],show,a->slow,(unsigned)(a->min_dma/1024));
+        if (k==play) box(c,17,88+21*k,606,20,0x196b);
+        label(c,27,91+21*k,line,k==play ? ICE : offscreen(k) ? GOLD : WHITE,2);
     }
-    snprintf(line,sizeof line,"%u/%d MATCH    %d FRAMES PER MODE    US",CHECKS-b->mismatches,CHECKS,2*N);
-    label(c,-1,253,line,b->mismatches ? PINK : ICE,2);
-    controls(c,"A  PLAY","X  RETEST");
+    const Sample *f=&b->sample[FAST], *v=&b->sample[FULL];
+    box(c,25,219,590,1,ICE);
+    label(c,27,227,"CPU US",WHITE,2);
+    label(c,154,227,"B BG/TRI/COPY",WHITE,2);
+    label(c,406,227,"E BG/TRI/COPY",WHITE,2);
+    snprintf(line,sizeof line,"%d/%d/%d",f->bg/f->count,f->cpu_tri/f->count,f->copy/f->count);
+    label(c,231-6*(int)strlen(line),247,line,GOLD,2);
+    snprintf(line,sizeof line,"%d/%d/%d",v->bg/v->count,v->cpu_tri/v->count,v->copy/v->count);
+    label(c,483-6*(int)strlen(line),247,line,GOLD,2);
+    snprintf(line,sizeof line,"%u/%d MATCH   %d FRAMES   US   TILE EXT %d",
+             CHECKS-b->mismatches,CHECKS,2*N,st->tile_bufs_psram);
+    label(c,-1,273,line,b->mismatches ? PINK : ICE,2);
+    snprintf(line,sizeof line,"A  PLAY %c",'A'+play);
+    controls(c,line,"X  RETEST");
 }
 
 /* Prime both buffers, then change just a progress bar. No scene rendering. */
@@ -155,7 +185,7 @@ static void test_hud(Canvas c, int mode, int block, int stage, int pos)
     snprintf(line,sizeof line,"TEST %d/%d   %s   STAGE %d/%d",block+1,BLOCKS,names[mode],stage+1,STAGES);
     label(c,-1,9,line,WHITE,2);
     box(c,0,32,W*(pos+1)/(PREP+STEP),2,mode==BASE?GOLD:ICE);
-    if (mode==RAW && !pos) {
+    if (offscreen(mode) && !pos) {
         box(c,77,133,486,83,INK);
         label(c,-1,147,"RENDERING OFFSCREEN",GOLD,3);
         label(c,-1,186,"PICTURE PAUSED DURING THIS TEST",WHITE,2);
@@ -184,7 +214,7 @@ int main(int argc, char **argv)
     if (!surf) { papp_log("SW cannot create surface\n"); return 1; }
     size_t caps=PAPP_MEM_FAST|PAPP_MEM_DMA;
     int workers=papp_mem_free_size(caps) < 64*1024 ? 1 : 2;
-    int state=TITLE, after=BENCH, rc=1;
+    int state=TITLE, after=BENCH, rc=1, play=FAST;
     int probe=0, probe_frame=0;
     int64_t probe_start=0;
     bool once=false;
@@ -245,17 +275,8 @@ int main(int argc, char **argv)
         }
 
         bool bench=state==BENCH;
-        int mode=bench ? order[b.block] : FAST;
+        int mode=bench ? order[b.block] : play;
         int stage=b.frame/(PREP+STEP), pos=b.frame%(PREP+STEP);
-        /* SDK 0.47 already pipelines two buffers. D disables that overlap.
-         * Destroy waits for outstanding work. Do this before warm-up only. */
-        int buffers=mode==SYNC ? 1 : 2;
-        if (cfg.buffers!=buffers) {
-            papp_disp_surface_destroy(surf);
-            cfg.buffers=buffers;
-            surf=papp_disp_surface_create(&cfg);
-            if (!surf) { papp_log("SW cannot create %d-buffer surface\n",buffers); rc=1; break; }
-        }
         Canvas c={0};
         int64_t locking=papp_time_us();
         c.px=papp_disp_lock(surf,&c.pitch);
@@ -281,6 +302,8 @@ int main(int argc, char **argv)
         Run pose=run;
         if (bench) pose=replay(stage*STEP+(pos<PREP ? 17 : pos-PREP));
         if (state==TITLE || state==REPORT) pose=replay(0);
+        e3d_params_get(e)->fast_unlit=mode==GEO || mode==FULL || mode==RAW3;
+        e3d_params_get(e)->fast_bands=mode==FULL || mode==RAW3;
         e3d_begin(e,c.px,c.pitch);
         scene_draw(&scene,e,&pose,mode!=BASE);
         e3d_end(e);
@@ -296,10 +319,10 @@ int main(int argc, char **argv)
             }
             test_hud(c,mode,b.block,stage,pos);
         } else if (state==REPORT) {
-            report(c,&b,st,rev,di.refresh_hz,probe);
+            report(c,&b,st,rev,di.refresh_hz,probe,play);
         } else if (state==TITLE || state==END) {
             if (state==TITLE) {
-                label(c,12,10,"V0.2",ICE,1);
+                label(c,12,10,"V0.3",ICE,1);
                 label(c,-1,27,"SOLAR WAKE",WHITE,6);
                 label(c,-1,81,"FLY THROUGH GOLD / DODGE RED",GOLD,2);
             } else {
@@ -323,19 +346,25 @@ int main(int argc, char **argv)
         label(c,W-39,10,state==TITLE?"EXIT":"BACK",WHITE,1);
         /* RAW reuses the unsubmitted back buffer. Only send the stage banner,
          * then leave five unmeasured frames for previous display work to end. */
-        bool submit=mode!=RAW || pos==0;
+        bool submit=!offscreen(mode) || pos==0;
         int64_t before=papp_time_us();
         if (submit && papp_disp_present(surf)!=0) { papp_log("SW present failed\n"); rc=3; break; }
         int64_t end=papp_time_us();
         show=submit ? (int)(end-before) : 0;
         if (bench) {
             if (pos==PREP) b.since=start;
-            if (pos>=PREP) record(&b.sample[mode],st,lock,show,papp_mem_free_size(caps));
+            if (pos>=PREP) {
+                Sample *s=&b.sample[mode];
+                record(s,st,lock,show,papp_mem_free_size(caps));
+                /* Long iterations relative to the measured presentation cadence.
+                 * This is a timing proxy, not a count of physical panel flips. */
+                if ((end-start)*probe>15000000LL) s->slow++;
+            }
             if (pos==STEP+PREP-1) b.sample[mode].wall+=end-b.since;
             if (++b.frame==PASS) {
                 b.frame=0;
                 if (++b.block==BLOCKS) {
-                    results(&b);
+                    play=results(&b);
                     if (once) break;
                     state=REPORT;
                 }

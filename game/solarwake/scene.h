@@ -8,7 +8,7 @@ typedef struct {
 } Run;
 
 typedef struct {
-    e3d_mesh *track, *hoop, *barrier, *tower, *hull, *glass, *jet;
+    e3d_mesh *track, *hoop, *indexed, *barrier, *tower, *hull, *glass, *jet;
     uint16_t *sky;
 } Scene;
 
