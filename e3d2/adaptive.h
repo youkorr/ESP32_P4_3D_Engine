@@ -13,6 +13,15 @@ static inline e3d2_profile e3d2_init(int refresh_hz)
     return (e3d2_profile){ .budget_us = 900000 / hz, .scale = 100 };
 }
 
+/* Saturating the presenter estimates its sustained throughput, not the LCD
+ * pixel clock. Ignore implausible samples, e.g. a long pause in the menu. */
+static inline e3d2_profile e3d2_calibrate(int sdk_hz, int present_fps10)
+{
+    int hz = (present_fps10 >= 300 && present_fps10 <= 605)
+             ? (present_fps10 + 5) / 10 : sdk_hz;
+    return e3d2_init(hz);
+}
+
 /* One mean per second, excluding lock/present. Two bad samples to step down,
  * four good ones with ample headroom to step up. Scale never changes mid-frame. */
 static inline int e3d2_update(e3d2_profile *p, int render_us)

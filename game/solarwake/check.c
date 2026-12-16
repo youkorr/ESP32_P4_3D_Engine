@@ -9,8 +9,12 @@
 
 enum { STRIDE=W+3 };
 static uint16_t surface[STRIDE*H+2], other[STRIDE*H+2];
-static bool alive, test, failed;
-static int presented, caption, hash_reports;
+enum { START=SETTLE+BURST, RUN=BLOCKS*PASS, SHOWN=6*PASS+2*STAGES };
+enum { GAME, TEST, CLI, ABORT_SYNC, OOM, ERROR_SHOW };
+static bool alive;
+static int scenario, presented, caption, hash_reports, frame, buffers, cur, created;
+static int64_t elapsed;
+static uint16_t *const pages[]={surface+1,other+1};
 static struct papp_surface { int dummy; } display;
 
 static void save_image(const char *file, const uint16_t *src)
@@ -66,23 +70,32 @@ void papp_log(const char *format,...)
     va_start(ap,format);
     if (strstr(format,"mismatches")) {
         assert(va_arg(ap,unsigned)==0);
+        assert(va_arg(ap,int)==21);
         hash_reports++;
     } else if (strstr(format,"fps=")) {
         assert(va_arg(ap,int)=='A'+caption++);
         assert(va_arg(ap,int)==2*N);
+        for (int i=0;i<6;i++) (void)va_arg(ap,int);
+        int show=va_arg(ap,int);
+        assert(caption-1==RAW ? show==0 : show>=10833);
     } else vprintf(format,ap);
     va_end(ap);
 }
 int papp_chip_rev(void) { return -1; }
 const char *papp_board_id(void) { return "host"; }
-bool papp_disp_info(papp_disp_info_t *di) { di->refresh_hz=48; return true; }
+bool papp_disp_info(papp_disp_info_t *di) { di->refresh_hz=60; return true; }
 size_t papp_mem_free_size(uint32_t caps) { (void)caps; return 58000; }
-int64_t papp_time_us(void) { return (int64_t)presented*30000+clock()*1000000LL/CLOCKS_PER_SEC; }
+int64_t papp_time_us(void) { return elapsed+clock()*1000000LL/CLOCKS_PER_SEC; }
 void papp_delay_ms(uint32_t ms) { (void)ms; }
-bool papp_exit_requested(void) { return presented>(test?810:100); }
+bool papp_exit_requested(void) { return frame>START+RUN+8; }
 papp_surface_t *papp_disp_surface_create(const papp_surface_cfg_t *c)
 {
-    assert(!alive && c->width==W && c->height==H && c->buffers==2);
+    assert(!alive && c->width==W && c->height==H);
+    assert(c->buffers==(created==1 ? 1 : 2));
+    if (scenario==OOM && c->buffers==1) return NULL;
+    created++;
+    buffers=c->buffers;
+    cur=0;
     alive=true;
     return &display;
 }
@@ -91,36 +104,67 @@ void *papp_disp_lock(papp_surface_t *p,int *stride)
 {
     assert(p==&display && alive);
     *stride=STRIDE;
-    return surface+1;
+    int step=frame-START-(scenario!=CLI);
+    if ((scenario==TEST || scenario==CLI) && step>=0 && step<RUN)
+        assert(buffers==(order[step/PASS]==SYNC ? 1 : 2));
+    return pages[cur];
 }
 int papp_disp_present(papp_surface_t *p)
 {
     assert(p==&display && alive);
-    if (!test && !failed) {
-        if (presented==0) save_image("build/title.ppm",surface+1);
-        if (presented==39) save_image("build/play.ppm",surface+1);
+    if (scenario==GAME) {
+        if (frame==0) save_image("build/title.ppm",pages[cur]);
+        if (frame==START+39) save_image("build/play.ppm",pages[cur]);
     }
-    if (test && presented==4*(N+WARM)+1) save_image("build/report.ppm",surface+1);
+    int step=frame-START-(scenario!=CLI);
+    if ((scenario==TEST || scenario==CLI) && step>=0 && step<RUN && order[step/PASS]==RAW) {
+        /* There must never be a presentation during C's timed frames. */
+        assert(step%(STEP+PREP)==0);
+        if (scenario==TEST && step==2*PASS) save_image("build/raw.ppm",pages[cur]);
+    }
+    if (scenario==TEST && step==RUN) save_image("build/report.ppm",pages[cur]);
+    cur=(cur+1)%buffers;
+    elapsed+=10833;
     presented++;
-    return failed ? -1 : 0;
+    return scenario==ERROR_SHOW ? -1 : 0;
 }
 int papp_disp_touch(papp_surface_t *p,papp_touch_point_t *t,int n)
 {
     assert(p==&display && n==1);
-    *t=(papp_touch_point_t){.x=test?480:170,.y=320};
-    return presented==1;
+    *t=(papp_touch_point_t){.x=scenario==GAME?170:480,.y=320};
+    return scenario!=CLI && frame==1;
 }
 bool papp_input_gamepad(int player,papp_gamepad_t *pad)
 {
     assert(player==0);
-    if (presented==60 && !test) pad->buttons=PAPP_BTN_RIGHT;
-    int end=test ? 4*(N+WARM)+2 : 80;
-    if (presented==end || presented==end+2) pad->buttons=PAPP_BTN_B;
+    frame++;
+    elapsed+=10000;
+    if (frame==START+60 && scenario==GAME) pad->buttons=PAPP_BTN_RIGHT;
+    int end=scenario==GAME ? START+80 : START+RUN+2;
+    if (scenario==ABORT_SYNC) end=START+3*PASS+12;
+    if (scenario!=CLI && (frame==end || frame==end+2)) pad->buttons=PAPP_BTN_B;
     return true;
+}
+
+static int app(int kind)
+{
+    assert(!alive);
+    frame=-1;
+    scenario=kind;
+    caption=hash_reports=presented=created=0;
+    char *args[]={"solarwake","bench"};
+    int result=solar_main(kind==CLI ? 2 : 0,args);
+    assert(!alive);
+    return result;
 }
 
 int main(void)
 {
+    assert(rate10(48,1000000)==480);
+    assert(rate10(48,0)==0);
+    assert(e3d2_calibrate(60,482).budget_us==18750);
+    assert(e3d2_calibrate(60,0).budget_us==15000);
+    assert(e3d2_calibrate(0,2000).budget_us==15000);
     e3d2_profile p=e3d2_init(48);
     assert(p.budget_us==18750);
     assert(e3d2_update(&p,20000)==100);
@@ -138,13 +182,14 @@ int main(void)
     for (int i=0;i<1000 && r.lives;i++) advance(&r,0,.016f);
     assert(!r.lives);
     pair_test();
-    assert(solar_main(0,NULL)==0 && !alive && presented==82);
-    presented=0;
-    test=true;
-    assert(solar_main(0,NULL)==0 && !alive && caption==2 && hash_reports==1);
-    assert(presented==4*(N+WARM)+4);
-    presented=0;
-    failed=true;
-    assert(solar_main(0,NULL)==3 && !alive && presented==1);
+    assert(app(GAME)==0 && presented==START+82);
+    assert(app(TEST)==0 && caption==MODES && hash_reports==1);
+    assert(presented==START+SHOWN+4 && created==3);
+    assert(app(CLI)==0 && caption==MODES && hash_reports==1);
+    assert(presented==START+SHOWN && created==3);
+    assert(app(ABORT_SYNC)==0 && created==3 && !caption);
+    assert(app(OOM)==1 && created==1 && !caption);
+    assert(app(ERROR_SHOW)==3 && presented==1);
+    puts("A/B/C/D: 360 frames each, 21 hashes matched, no timed RAW presents");
     puts("Solar Wake checks OK");
 }
