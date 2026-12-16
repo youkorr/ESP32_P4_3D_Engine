@@ -1347,6 +1347,20 @@ E3D_FAST static void draw_object(e3d_t *e, geo_t *g, const job_t *j)
             continue;
         /* on the screen records: integer tests, no clipping */
         bool scr = !((c0 | c1 | c2) & (C_NEAR | C_GB)), fast = scr && !wire;
+        if (e->par.fast_unlit && fast && unlit && two_sided && mode == M_FLAT && o->color < 0) {
+            const sv_t *a = &sv[i0], *b = &sv[i1], *c = &sv[i2];
+            /* In 12.4, samples lie at 16*x+8. Reject only a box strictly
+             * between centres. Retain ties to preserve edge rounding. */
+            int lo = a->x < b->x ? a->x : b->x, hi = a->x > b->x ? a->x : b->x;
+            if (c->x < lo) lo = c->x;
+            if (c->x > hi) hi = c->x;
+            if (((lo + 7) >> 4) == ((hi + 8) >> 4)) continue;
+            /* clampc followed by rounding maps 0 to 1, all other bytes unchanged. */
+            uint8_t r = tri->r ? tri->r : 1, green = tri->g ? tri->g : 1, blue = tri->b ? tri->b : 1;
+            uint8_t same[3][3] = {{r,green,blue},{r,green,blue},{r,green,blue}};
+            push_sv(e, g, layer, mode, a, b, c, same);
+            continue;
+        }
         bool front;
         if (scr) {
             front = sv_area(&sv[i0], &sv[i1], &sv[i2]) > 0;
@@ -1621,6 +1635,23 @@ E3D_FAST static void raster_tri(const e3d_t *e, const prim_t *p, tile_t *tl)
     float wr = w0 + dwdy * (py - y0);
     if (mode == M_FLAT) {
         uint16_t flat = PACK_RGB(p->r[i0], p->g[i0], p->b[i0]);
+        /* Constant depth across the row. A truncated integer dw of zero
+         * alone would not suffice, since xs still affects the first sample. */
+        if (e->par.fast_bands && dwdx == 0.f) {
+            for (int y = ys; y < ye; y++, xa += dxa, xb += dxb, row0 += W, wr += dwdy) {
+                ROW_SPAN();
+                if (xe <= xs) continue;
+                uint16_t *fb = tl->c + row0;
+                int32_t *zb = tl->z + row0;
+                int32_t w = (int32_t)wr;
+                #if defined(__GNUC__) && !defined(__clang__)
+                #pragma GCC unroll 4
+                #endif
+                for (int i = xs; i < xe; i++)
+                    if (w > zb[i]) { zb[i] = w; fb[i] = flat; }
+            }
+            return;
+        }
         for (int y = ys; y < ye; y++, xa += dxa, xb += dxb, row0 += W, wr += dwdy) {
             ROW_SPAN();
             uint16_t *fb = tl->c + row0;
@@ -1878,6 +1909,20 @@ E3D_FAST static void raster_band(e3d_t *e, tile_t *tl, int band)
     int64_t t0 = now_us();
     tl->y0 = y0;
     tl->y1 = y1;
+    if (e->par.fast_bands && e->bg && W == e->w0 && e->h == e->h0 &&
+        e->stride == W && !fog_on(e)) {
+        int work = 0;
+        for (int k = 0; k < e->threads; k++)
+            for (int l = 0; l < NLAYERS; l++)
+                work |= e->geo[k].bins[band * NLAYERS + l].n;
+        if (!work) {
+            const uint16_t *src = e->bg + y0 * W;
+            uint16_t *dst = e->fb + y0 * W;
+            if (src != dst) copy_block(dst, src, (size_t)n * sizeof(*dst));
+            tl->t_copy += (int32_t)(now_us() - t0);
+            return;
+        }
+    }
     if (e->bg_fn && W != e->w0) {
         /* render scale: the game's rows are made for the target's width (a game may look its
          * columns up in a table of that width); draw them so and take the columns drawn */
@@ -1906,7 +1951,10 @@ E3D_FAST static void raster_band(e3d_t *e, tile_t *tl, int band)
         fill32(tl->c, c * 0x10001u, sizeof(uint16_t) * (size_t)n);
     }
     fill32(tl->z, 0, sizeof(int32_t) * (size_t)n);
-    fill32(tl->s, 0, (size_t)n);
+    /* Only the shadow pass reads stencil. */
+    if (!e->par.fast_bands || e->geo[0].bins[band * NLAYERS + L_SHADOW].n ||
+        (e->threads == 2 && e->geo[1].bins[band * NLAYERS + L_SHADOW].n))
+        fill32(tl->s, 0, (size_t)n);
     int64_t t1 = now_us();
     for (int l = 0; l < NLAYERS; l++)
         for (int k = 0; k < e->threads; k++) {
