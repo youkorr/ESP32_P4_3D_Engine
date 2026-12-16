@@ -153,6 +153,7 @@ typedef struct {
                                      colours; false (default): they get all fog */
     bool  dither;                 /* true: smooth shading keeps its in-between shades in RGB565
                                      through a fixed 4x4 pattern instead of bands; false (default) */
+    bool  projected_color;        /* same projected UNLIT shortcut as perf/unlit-projected, for A/B */
     bool  fast_unlit;             /* optional exact path for projected, two-sided unlit faces */
     bool  fast_bands;             /* optional flat depth spans and empty-band shortcuts */
 } e3d_params;

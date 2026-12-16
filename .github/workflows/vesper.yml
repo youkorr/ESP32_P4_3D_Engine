@@ -1,0 +1,65 @@
+name: Vesper - ESP32-P4
+on:
+  push:
+    branches: [feat/vesper-return]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vesper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: espressif/idf:v5.5.6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get the public PAPP SDK from Launcher v0.47.0
+        uses: actions/checkout@v4
+        with:
+          repository: giltal/ESP32_P4_Launcher
+          ref: 41c05b61c2189ee5ba5e1f8f87895a583463d295
+          path: launcher047
+          persist-credentials: false
+          sparse-checkout: |
+            components/papp_abi
+            papp-sdk
+      - name: Paint skies
+        run: mkdir -p build && gcc -O2 game/vesper/horizon.c -lm -o build/paint && build/paint > build/plates.c
+      - name: Compile the P4 application and prepare the SD card directory
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          export PAPP_LAUNCHER="$GITHUB_WORKSPACE/launcher047"
+          python game/vesper/build.py
+          mkdir -p build/dist/apps/vesper
+          cp build/vesper/{vesper.papp,icon.png} build/dist/apps/vesper/
+          cp LICENSE game/vesper/README.md build/dist/
+          echo "$GITHUB_SHA" > build/dist/REVISION.txt
+          cd build/dist
+          sha256sum apps/vesper/* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesper-p4
+          path: build/dist/
+          if-no-files-found: error
+  web:
+    runs-on: ubuntu-latest
+    container: emscripten/emsdk:3.1.64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p build
+          gcc -O2 game/vesper/horizon.c -lm -o build/paint
+          build/paint > build/plates.c
+          emcc -O2 -DE3D_HOST -Ie3d/include game/vesper/main.c game/vesper/flight.c e3d/src/*.c build/plates.c --no-entry -sSINGLE_FILE=1 -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=web -sMINIFY_HTML=0 --shell-file game/vesper/web.html -o build/Vesper.html
+          cp LICENSE build/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesper-web
+          path: |
+            build/Vesper.html
+            build/LICENSE
